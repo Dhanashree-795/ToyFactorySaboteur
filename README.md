@@ -104,6 +104,7 @@ ToyFactorySaboteur/
 ## Detailed Feature List
 
 - **Label-Free Normal Calibration:** Supports multi-file upload, single-frame camera capture, and a timed 15-second camera capture loop with live progress feedback; marks calibration confirmed only after backend completion.
+- **DroidCam Phone Camera Priority:** Enumerates video devices via `enumerateDevices()`, prefers `"DroidCam"` virtual cameras (`DroidCam Video`, `DroidCam Source 2`, `DroidCam Source 3`) as the primary inspection camera, supports clean live camera switching, and falls back gracefully when DroidCam is disconnected.
 - **Frozen Multi-Layer DINOv2-S Engine:** Lazy-initialized `vit_small_patch14_dinov2` (`336×336`, patch size `14`, `576` spatial tokens, `384`-d embeddings) extracting normalized block `8` and `11` patch features without CLS tokens, with automatic CUDA → CPU fallback.
 - **Bounded Generation-Based Memory Bank:** Enforces `max_vectors_per_frame = 256` and `max_memory_bank_vectors_per_layer = 20000` with deterministic frame-level `20%` calibration holdout and atomic `<root>/generations/<id>/` + `CURRENT` manifest persistence verified by SHA-256 checksums.
 - **Glare vs. Defect Separation:** Computes LAB `L >= 245` glare percentage and warning flags (`>= 5%` warn, `>= 15%` excessive) independently so specular reflections are not misclassified as defects.
@@ -150,6 +151,13 @@ python check_environment.py
 - **Swagger / OpenAPI Docs:** http://127.0.0.1:8000/docs
 
 > **First-Run Weight Note:** Pretrained `vit_small_patch14_dinov2.lvd142m` weights are not bundled in Git. The first live calibration/inspection requires network access (or a pre-populated HuggingFace/torch cache) to download weights; if unavailable, the API returns HTTP `503 Service Unavailable`.
+
+### DroidCam (Android Phone Camera) Setup
+
+1. Install **DroidCam** on your Android phone and the **DroidCam Windows Client** on your laptop.
+2. Connect via Wi-Fi or USB debugging and click **Start** in the DroidCam Windows Client so your phone feed is active (ensure no other video app is locking the camera).
+3. Open **http://127.0.0.1:8000/#inspect** in Chrome or Edge.
+4. Click **Detect Cameras** (or **Start Camera**) and grant browser camera permission—the dashboard automatically selects **`DroidCam (Android Phone)`** when detected (`DroidCam Video`, `DroidCam Source 2`, `DroidCam Source 3`) and lets you switch manually to your laptop webcam or fall back gracefully if DroidCam is disconnected.
 
 ---
 

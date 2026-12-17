@@ -60,6 +60,9 @@
     benchmarks: null,
     inspect: {
       stream: null,
+      devices: [],
+      selectedDeviceId: "",
+      userManuallySelected: false,
       selectedBlob: null,
       selectedName: "",
       originalImage: null,
@@ -304,6 +307,8 @@
 
     if (sectionKey === "overview") {
       drawVerdictDistributionChart();
+    } else if (sectionKey === "inspect") {
+      refreshCameraDevices({ requestPermission: false, preferDroidCam: true });
     } else if (sectionKey === "history") {
       refreshHistory();
     } else if (sectionKey === "analytics") {
@@ -787,7 +792,8 @@
     const url = URL.createObjectURL(file);
     try {
       const img = await loadImageFromSource(url);
-      stopInspectCamera();
+      stopInspectCamera({ keepMessage: true });
+      hideInlineAlert($("inspect-camera-msg"));
       setInspectFrame(file, file.name, img);
     } catch (err) {
       showInlineAlert($("inspect-error-box"), err.message || "Could not decode image.", "error");
@@ -796,7 +802,213 @@
     }
   }
 
-  async function startInspectCamera() {
+  function isDroidCamLabel(label) {
+    return /droidcam/i.test(String(label || ""));
+  }
+
+  function isIntegratedCameraLabel(label) {
+    return /integrated|built-in|webcam|facetime|hd camera|easycamera|laptop/i.test(
+      String(label || "")
+    );
+  }
+
+  function formatCameraOptionLabel(device, index) {
+    const raw = (device && device.label ? device.label : "").trim();
+    if (isDroidCamLabel(raw)) {
+      return `DroidCam (Android Phone) — ${raw}`;
+    }
+    if (isIntegratedCameraLabel(raw)) {
+      return `Laptop Integrated Camera — ${raw}`;
+    }
+    if (raw) {
+      return raw;
+    }
+    return `Camera ${index + 1} (Grant permission to view name)`;
+  }
+
+  function sortCamerasDroidCamFirst(devices) {
+    return [...devices].sort((a, b) => {
+      const aDroid = isDroidCamLabel(a.label) ? 0 : 1;
+      const bDroid = isDroidCamLabel(b.label) ? 0 : 1;
+      return aDroid - bDroid;
+    });
+  }
+
+  function updateInspectCameraStatus(activeTrackLabel = null) {
+    const dot = $("inspect-cam-dot");
+    const connText = $("inspect-cam-conn-text");
+    const nameEl = $("inspect-cam-selected-name");
+    const liveBadge = $("inspect-live-badge");
+
+    const isStreaming = Boolean(state.inspect.stream);
+    const selectedDev = state.inspect.devices.find(
+      (d) => d.deviceId === state.inspect.selectedDeviceId
+    );
+    const selectedIdx = state.inspect.devices.findIndex(
+      (d) => d.deviceId === state.inspect.selectedDeviceId
+    );
+    const displayLabel = activeTrackLabel
+      ? isDroidCamLabel(activeTrackLabel)
+        ? `DroidCam (Android Phone) — ${activeTrackLabel}`
+        : isIntegratedCameraLabel(activeTrackLabel)
+        ? `Laptop Integrated Camera — ${activeTrackLabel}`
+        : activeTrackLabel
+      : selectedDev
+      ? formatCameraOptionLabel(selectedDev, Math.max(0, selectedIdx))
+      : "No camera selected";
+
+    nameEl.textContent = displayLabel;
+
+    if (isStreaming) {
+      setIndicator(dot, "online");
+      connText.textContent = "Connected · Live Streaming";
+      setHidden(liveBadge, false);
+    } else {
+      setIndicator(dot, "offline");
+      connText.textContent = selectedDev ? "Disconnected (Ready)" : "Disconnected";
+      setHidden(liveBadge, true);
+    }
+  }
+
+  function renderCameraSelectOptions() {
+    const select = $("inspect-camera-select");
+    if (!select) return;
+    select.innerHTML = "";
+
+    if (state.inspect.devices.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No video cameras detected";
+      select.appendChild(opt);
+      select.disabled = true;
+      return;
+    }
+
+    select.disabled = false;
+    state.inspect.devices.forEach((dev, idx) => {
+      const opt = document.createElement("option");
+      opt.value = dev.deviceId;
+      opt.textContent = formatCameraOptionLabel(dev, idx);
+      if (dev.deviceId === state.inspect.selectedDeviceId) {
+        opt.selected = true;
+      }
+      select.appendChild(opt);
+    });
+  }
+
+  async function refreshCameraDevices({ requestPermission = false, preferDroidCam = true } = {}) {
+    if (
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.enumerateDevices ||
+      !navigator.mediaDevices.getUserMedia
+    ) {
+      state.inspect.devices = [];
+      state.inspect.selectedDeviceId = "";
+      renderCameraSelectOptions();
+      updateInspectCameraStatus();
+      showInlineAlert(
+        $("inspect-camera-msg"),
+        "Browser camera API (getUserMedia/enumerateDevices) is unsupported in this context (requires HTTPS or localhost).",
+        "warn"
+      );
+      return [];
+    }
+
+    try {
+      let allDevices = await navigator.mediaDevices.enumerateDevices();
+      let videoDevices = allDevices.filter((d) => d.kind === "videoinput");
+      let hasLabels = videoDevices.some((d) => Boolean(d.label && d.label.trim()));
+
+      if (requestPermission && (!hasLabels || videoDevices.length === 0)) {
+        const permStream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+        permStream.getTracks().forEach((t) => t.stop());
+        allDevices = await navigator.mediaDevices.enumerateDevices();
+        videoDevices = allDevices.filter((d) => d.kind === "videoinput");
+        hasLabels = videoDevices.some((d) => Boolean(d.label && d.label.trim()));
+      }
+
+      const sorted = sortCamerasDroidCamFirst(videoDevices);
+      state.inspect.devices = sorted;
+
+      const droidCam = sorted.find((d) => isDroidCamLabel(d.label));
+      const currentStillExists = sorted.some(
+        (d) => d.deviceId === state.inspect.selectedDeviceId && d.deviceId !== ""
+      );
+
+      if (preferDroidCam && droidCam && (!state.inspect.userManuallySelected || !currentStillExists)) {
+        state.inspect.selectedDeviceId = droidCam.deviceId;
+      } else if (!currentStillExists) {
+        state.inspect.selectedDeviceId = sorted.length > 0 ? sorted[0].deviceId : "";
+      }
+
+      renderCameraSelectOptions();
+      const activeTrack =
+        state.inspect.stream && state.inspect.stream.getVideoTracks
+          ? state.inspect.stream.getVideoTracks()[0]
+          : null;
+      updateInspectCameraStatus(activeTrack ? activeTrack.label : null);
+
+      if (!state.inspect.stream) {
+        if (sorted.length === 0) {
+          showInlineAlert(
+            $("inspect-camera-msg"),
+            "DroidCam not detected. Connect your phone using DroidCam Windows Client or upload an image.",
+            "warn"
+          );
+        } else if (hasLabels && !droidCam) {
+          showInlineAlert(
+            $("inspect-camera-msg"),
+            "DroidCam not detected. Connect your phone using DroidCam Windows Client.",
+            "warn"
+          );
+        } else if (droidCam) {
+          showInlineAlert(
+            $("inspect-camera-msg"),
+            `DroidCam detected (${droidCam.label}). Ready to stream from your Android phone.`,
+            "info"
+          );
+        } else {
+          showInlineAlert(
+            $("inspect-camera-msg"),
+            "Camera access permission is required to read camera names and detect DroidCam. Click 'Detect Cameras' or 'Start Camera'.",
+            "info"
+          );
+        }
+      }
+
+      return sorted;
+    } catch (err) {
+      updateInspectCameraStatus();
+      showInlineAlert(
+        $("inspect-camera-msg"),
+        formatCameraErrorMessage(err),
+        "error"
+      );
+      return [];
+    }
+  }
+
+  function formatCameraErrorMessage(err) {
+    const name = (err && err.name) || "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return "Camera permission denied. Allow camera access in Chrome/Edge site settings and try again.";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "Selected camera is unavailable or disconnected. Reconnect DroidCam Windows Client or select another camera.";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return "Camera is busy or locked by another application. Close other apps using DroidCam/webcam and retry.";
+    }
+    if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+      return "Selected camera deviceId is no longer available. Refreshing camera list...";
+    }
+    return `Unable to access camera: ${(err && err.message) || "Unknown camera error."}`;
+  }
+
+  async function startInspectCamera(overrideDeviceId = null) {
     hideInlineAlert($("inspect-error-box"));
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showInlineAlert(
@@ -806,31 +1018,77 @@
       );
       return;
     }
+
+    stopInspectCamera({ keepMessage: true });
+
     try {
+      const hasKnownLabels = state.inspect.devices.some((d) => Boolean(d.label && d.label.trim()));
+      if (!overrideDeviceId && !hasKnownLabels) {
+        await refreshCameraDevices({ requestPermission: true, preferDroidCam: true });
+      }
+
+      const targetDeviceId =
+        typeof overrideDeviceId === "string" ? overrideDeviceId : state.inspect.selectedDeviceId;
+
+      const videoConstraint = targetDeviceId
+        ? { deviceId: { exact: targetDeviceId } }
+        : { facingMode: "environment" };
+
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
+        video: videoConstraint,
         audio: false,
       });
+
       state.inspect.stream = stream;
+      const track = stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+      const settings = track && track.getSettings ? track.getSettings() : {};
+      if (settings.deviceId) {
+        state.inspect.selectedDeviceId = settings.deviceId;
+      }
+
       const video = $("inspect-video");
       video.srcObject = stream;
+      if (typeof video.play === "function") {
+        video.play().catch(() => {});
+      }
       setHidden(video, false);
       setHidden($("inspect-original-canvas"), true);
       setHidden($("inspect-original-empty"), true);
       $("btn-inspect-cam-start").disabled = true;
       $("btn-inspect-cam-stop").disabled = false;
       $("btn-inspect-capture").disabled = false;
-      showInlineAlert($("inspect-camera-msg"), "Camera live. Click 'Capture Frame' to freeze an inspection frame.", "info");
+
+      await refreshCameraDevices({ requestPermission: false, preferDroidCam: false });
+      updateInspectCameraStatus(track ? track.label : null);
+
+      const activeName = (track && track.label) || "Selected camera";
+      if (isDroidCamLabel(activeName)) {
+        showInlineAlert(
+          $("inspect-camera-msg"),
+          `Streaming live from DroidCam (${activeName}). Click 'Capture Frame' to freeze an inspection frame.`,
+          "success"
+        );
+      } else {
+        const droidPresent = state.inspect.devices.some((d) => isDroidCamLabel(d.label));
+        const suffix = droidPresent
+          ? ""
+          : " (DroidCam not detected — connect your phone using DroidCam Windows Client.)";
+        showInlineAlert(
+          $("inspect-camera-msg"),
+          `Streaming live from ${activeName}.${suffix}`,
+          droidPresent ? "info" : "warn"
+        );
+      }
     } catch (err) {
-      showInlineAlert(
-        $("inspect-camera-msg"),
-        `Unable to access camera: ${err.message || "Permission denied or no camera found."}`,
-        "error"
-      );
+      stopInspectCamera({ keepMessage: true });
+      showInlineAlert($("inspect-camera-msg"), formatCameraErrorMessage(err), "error");
+      if (err && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
+        refreshCameraDevices({ requestPermission: false, preferDroidCam: true });
+      }
     }
   }
 
-  function stopInspectCamera() {
+  function stopInspectCamera(opts = {}) {
     if (state.inspect.stream) {
       state.inspect.stream.getTracks().forEach((t) => t.stop());
       state.inspect.stream = null;
@@ -845,6 +1103,22 @@
     $("btn-inspect-cam-start").disabled = false;
     $("btn-inspect-cam-stop").disabled = true;
     $("btn-inspect-capture").disabled = true;
+    updateInspectCameraStatus(null);
+    if (!opts.keepMessage) {
+      showInlineAlert($("inspect-camera-msg"), "Camera disconnected.", "info");
+    }
+  }
+
+  async function switchInspectCamera(newDeviceId) {
+    state.inspect.selectedDeviceId = newDeviceId;
+    state.inspect.userManuallySelected = true;
+    const wasStreaming = Boolean(state.inspect.stream);
+    if (wasStreaming) {
+      stopInspectCamera({ keepMessage: true });
+      await startInspectCamera(newDeviceId);
+    } else {
+      updateInspectCameraStatus(null);
+    }
   }
 
   async function captureInspectFrame() {
@@ -854,6 +1128,12 @@
       return;
     }
 
+    const activeTrack = state.inspect.stream.getVideoTracks
+      ? state.inspect.stream.getVideoTracks()[0]
+      : null;
+    const activeLabel = (activeTrack && activeTrack.label) || "";
+    const prefix = isDroidCamLabel(activeLabel) ? "droidcam_capture" : "camera_capture";
+
     const canvas = $("inspect-original-canvas");
     drawImageToCanvas(canvas, video);
     try {
@@ -861,9 +1141,13 @@
       const url = URL.createObjectURL(blob);
       const img = await loadImageFromSource(url);
       URL.revokeObjectURL(url);
-      stopInspectCamera();
-      setInspectFrame(blob, `camera_capture_${Date.now()}.png`, img);
-      hideInlineAlert($("inspect-camera-msg"));
+      stopInspectCamera({ keepMessage: true });
+      setInspectFrame(blob, `${prefix}_${Date.now()}.png`, img);
+      showInlineAlert(
+        $("inspect-camera-msg"),
+        `Captured frame from ${activeLabel || "selected camera"}. Click 'Inspect Image' to analyze.`,
+        "info"
+      );
     } catch (err) {
       showInlineAlert($("inspect-error-box"), err.message || "Failed to capture frame.", "error");
     }
@@ -1566,10 +1850,23 @@
     $("global-alert-dismiss").addEventListener("click", hideGlobalAlert);
 
     // Live Inspection events
-    $("btn-inspect-cam-start").addEventListener("click", startInspectCamera);
-    $("btn-inspect-cam-stop").addEventListener("click", stopInspectCamera);
+    $("inspect-camera-select").addEventListener("change", (e) => {
+      switchInspectCamera(e.target.value);
+    });
+    $("btn-inspect-cam-refresh").addEventListener("click", () => {
+      state.inspect.userManuallySelected = false;
+      refreshCameraDevices({ requestPermission: true, preferDroidCam: true });
+    });
+    $("btn-inspect-cam-start").addEventListener("click", () => startInspectCamera());
+    $("btn-inspect-cam-stop").addEventListener("click", () => stopInspectCamera());
     $("btn-inspect-capture").addEventListener("click", captureInspectFrame);
     $("btn-run-inspect").addEventListener("click", runInspection);
+
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener("devicechange", () => {
+        refreshCameraDevices({ requestPermission: false, preferDroidCam: true });
+      });
+    }
 
     $("inspect-file-input").addEventListener("change", (e) => {
       if (e.target.files && e.target.files[0]) {
@@ -1664,6 +1961,7 @@
       switchSection(initialHash, false);
     } else {
       drawVerdictDistributionChart();
+      refreshCameraDevices({ requestPermission: false, preferDroidCam: true });
     }
     refreshAllStatus();
   }

@@ -219,6 +219,25 @@
                   </div>
                 </div>
 
+                <div class="camera-selector-bar">
+                  <div class="camera-select-group">
+                    <label for="inspect-camera-select">Inspection Camera</label>
+                    <select id="inspect-camera-select" aria-label="Select inspection camera">
+                      <option value="">Detecting cameras...</option>
+                    </select>
+                    <button type="button" id="btn-inspect-cam-refresh" class="btn btn-secondary btn-sm" title="Scan for DroidCam and connected cameras">
+                      Detect Cameras
+                    </button>
+                  </div>
+                  <div class="camera-status-strip" aria-live="polite">
+                    <span class="cam-conn-pill">
+                      <span id="inspect-cam-dot" class="status-indicator offline"></span>
+                      <span id="inspect-cam-conn-text">Disconnected</span>
+                    </span>
+                    <span id="inspect-cam-selected-name" class="mono muted">No camera selected</span>
+                  </div>
+                </div>
+
                 <div class="controls-toolbar">
                   <button type="button" id="btn-inspect-cam-start" class="btn btn-secondary">Start Camera</button>
                   <button type="button" id="btn-inspect-cam-stop" class="btn btn-secondary" disabled>Stop Camera</button>
@@ -242,7 +261,12 @@
               <div class="viewport-grid">
                 <article class="card viewport-card">
                   <div class="card-header">
-                    <h3>Original Input</h3>
+                    <div class="viewport-title-group">
+                      <h3>Original Input</h3>
+                      <span id="inspect-live-badge" class="live-badge hidden">
+                        <span class="live-dot"></span>LIVE
+                      </span>
+                    </div>
                     <span id="inspect-input-dims" class="mono muted">—</span>
                   </div>
                   <div class="media-stage">
