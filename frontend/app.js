@@ -53,6 +53,7 @@
     activeSection: "overview",
     backendOnline: false,
     health: null,
+    statsCounts: null,
     historyItems: [],
     historyFilter: "ALL",
     historySearch: "",
@@ -141,6 +142,14 @@
     return apiRequest("/api/health");
   }
 
+  async function fetchStats() {
+    return apiRequest("/api/stats");
+  }
+
+  async function fetchArchitecture() {
+    return apiRequest("/api/architecture");
+  }
+
   async function inspectImageRequest(imageBlob, filename, productName) {
     const formData = new FormData();
     formData.append("file", imageBlob, filename || "frame.png");
@@ -179,6 +188,8 @@
   window.SaboteurAPI = {
     apiRequest,
     fetchHealthStatus,
+    fetchStats,
+    fetchArchitecture,
     inspectImageRequest,
     calibrateNormalSamplesRequest,
     fetchInspectionHistory,
@@ -323,11 +334,34 @@
       state.health = health || {};
       hideGlobalAlert();
       applyHealthToUI(state.health);
-      await Promise.allSettled([refreshHistory({ silent: true }), refreshBenchmarks({ silent: true })]);
+      await Promise.allSettled([
+        refreshStats({ silent: true }),
+        refreshHistory({ silent: true }),
+        refreshBenchmarks({ silent: true }),
+      ]);
     } catch (err) {
       state.backendOnline = false;
       state.health = null;
       applyOfflineToUI(err.message);
+    }
+  }
+
+  async function refreshStats(opts = {}) {
+    try {
+      const stats = await fetchStats();
+      if (stats && typeof stats.total === "number") {
+        state.statsCounts = {
+          total: stats.total,
+          pass: Number(stats.pass || 0),
+          reject: Number(stats.reject || 0),
+          ood: Number(stats.ood || 0),
+        };
+        applyOverviewCounts(state.statsCounts);
+      }
+    } catch (err) {
+      if (!opts.silent) {
+        showGlobalAlert(`Failed to fetch statistics: ${err.message}`);
+      }
     }
   }
 
@@ -362,6 +396,7 @@
   }
 
   function applyOfflineToUI(reason) {
+    state.statsCounts = null;
     setIndicator($("dot-backend"), "offline");
     setIndicator($("dot-engine"), "offline");
     setIndicator($("dot-calibration"), "offline");
@@ -384,6 +419,25 @@
     renderBenchmarks(null);
   }
 
+  function applyOverviewCounts(counts) {
+    const total = Number(counts.total || 0);
+    const passCount = Number(counts.pass || 0);
+    const rejectCount = Number(counts.reject || 0);
+    const oodCount = Number(counts.ood || 0);
+    const pct = (n) => (total > 0 ? `${((n / total) * 100).toFixed(1)}%` : "0.0%");
+
+    $("ov-total-count").textContent = String(total);
+    $("ov-pass-count").textContent = String(passCount);
+    $("ov-reject-count").textContent = String(rejectCount);
+    $("ov-ood-count").textContent = String(oodCount);
+    $("ov-pass-pct").textContent = pct(passCount);
+    $("ov-reject-pct").textContent = pct(rejectCount);
+    $("ov-ood-pct").textContent = pct(oodCount);
+    $("ov-chart-total").textContent = `${total} sample${total === 1 ? "" : "s"}`;
+
+    drawVerdictDistributionChart({ pass: passCount, reject: rejectCount, ood: oodCount, total });
+  }
+
   function updateOverviewCounts(items) {
     const list = Array.isArray(items) ? items : [];
     let passCount = 0;
@@ -397,19 +451,7 @@
       else if (v === "OOD") oodCount += 1;
     });
 
-    const total = list.length;
-    const pct = (n) => (total > 0 ? `${((n / total) * 100).toFixed(1)}%` : "0.0%");
-
-    $("ov-total-count").textContent = String(total);
-    $("ov-pass-count").textContent = String(passCount);
-    $("ov-reject-count").textContent = String(rejectCount);
-    $("ov-ood-count").textContent = String(oodCount);
-    $("ov-pass-pct").textContent = pct(passCount);
-    $("ov-reject-pct").textContent = pct(rejectCount);
-    $("ov-ood-pct").textContent = pct(oodCount);
-    $("ov-chart-total").textContent = `${total} sample${total === 1 ? "" : "s"}`;
-
-    drawVerdictDistributionChart({ pass: passCount, reject: rejectCount, ood: oodCount, total });
+    applyOverviewCounts({ total: list.length, pass: passCount, reject: rejectCount, ood: oodCount });
   }
 
   function renderRecentActivity(items) {
@@ -495,6 +537,10 @@
       pass = countsOverride.pass;
       reject = countsOverride.reject;
       ood = countsOverride.ood;
+    } else if (state.statsCounts) {
+      pass = state.statsCounts.pass;
+      reject = state.statsCounts.reject;
+      ood = state.statsCounts.ood;
     } else {
       state.historyItems.forEach((it) => {
         const v = String(it.verdict || "").toUpperCase();
@@ -1269,7 +1315,9 @@
       const items = Array.isArray(data) ? data : Array.isArray(data && data.items) ? data.items : [];
       state.historyItems = items;
       hideInlineAlert($("history-status-msg"));
-      updateOverviewCounts(items);
+      if (!state.statsCounts) {
+        updateOverviewCounts(items);
+      }
       renderRecentActivity(items);
       renderHistoryTable();
     } catch (err) {
@@ -1354,7 +1402,7 @@
       .join("");
   }
 
-  function exportHistoryCsv() {
+  async function exportHistoryCsv() {
     const rows = getFilteredHistory();
     if (rows.length === 0) {
       showInlineAlert(
@@ -1362,6 +1410,25 @@
         "No inspection records available to export.",
         "warn"
       );
+      return;
+    }
+
+    if (state.backendOnline) {
+      const params = new URLSearchParams();
+      if (state.historyFilter && state.historyFilter !== "ALL") {
+        params.set("verdict", state.historyFilter);
+      }
+      if (state.historySearch && state.historySearch.trim()) {
+        params.set("search", state.historySearch.trim());
+      }
+      const query = params.toString();
+      const exportUrl = `${API_BASE}/api/history/export${query ? `?${query}` : ""}`;
+      const link = document.createElement("a");
+      link.href = exportUrl;
+      link.download = `toy_factory_saboteur_audit_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
       return;
     }
 
