@@ -36,9 +36,10 @@ from memory_bank import (
 from postprocess import (
     CalibratedThresholds,
     PostprocessError,
+    build_heatmap_rgba_and_overlay,
     calibrate_thresholds,
     compute_patch_anomaly_map,
-    postprocess_anomaly,
+    postprocess_from_patch_map,
 )
 from preprocess import ImageValidationError, preprocess_image
 
@@ -194,12 +195,11 @@ def _build_visual_overlays(
     original_bgr: np.ndarray,
     enhanced_rgb: np.ndarray,
     roi_coords: Tuple[int, int, int, int],
-    patch_map: np.ndarray,
+    upsampled_roi_map: np.ndarray,
     ood_threshold: float,
     glare_mask: Optional[np.ndarray],
 ) -> Tuple[str, str]:
     """Create full-frame aligned processed_image and transparent RGBA heatmap_image data URIs."""
-    orig_h, orig_w = original_bgr.shape[:2]
     rx1, ry1, rx2, ry2 = roi_coords
     roi_w = max(1, rx2 - rx1)
     roi_h = max(1, ry2 - ry1)
@@ -210,24 +210,14 @@ def _build_visual_overlays(
         processed_bgr[ry1:ry2, rx1:rx2] = enhanced_bgr
     cv2.rectangle(processed_bgr, (rx1, ry1), (max(rx1, rx2 - 1), max(ry1, ry2 - 1)), (56, 189, 248), 2)
 
-    # Upsample 24x24 patch scores into ROI and place into full-frame RGBA overlay.
-    upsampled = cv2.resize(patch_map, (roi_w, roi_h), interpolation=cv2.INTER_CUBIC)
-    upsampled = cv2.GaussianBlur(upsampled, ksize=(0, 0), sigmaX=4.0, sigmaY=4.0)
-    if glare_mask is not None and glare_mask.shape[:2] == (roi_h, roi_w):
-        upsampled = upsampled.copy()
-        upsampled[glare_mask > 0] = 0.0
-
-    norm_roi = np.clip(upsampled / max(ood_threshold, 1e-6), 0.0, 1.0)
-    roi_u8 = (norm_roi * 255.0).astype(np.uint8)
-    roi_jet = cv2.applyColorMap(roi_u8, cv2.COLORMAP_JET)
-    roi_alpha = np.clip((norm_roi * 230.0) + 25.0, 0.0, 255.0).astype(np.uint8)
-    if glare_mask is not None and glare_mask.shape[:2] == (roi_h, roi_w):
-        roi_alpha[glare_mask > 0] = 0
-
-    heatmap_bgra = np.zeros((orig_h, orig_w, 4), dtype=np.uint8)
-    heatmap_bgra[ry1:ry2, rx1:rx2, :3] = roi_jet
-    heatmap_bgra[ry1:ry2, rx1:rx2, 3] = roi_alpha
-
+    heatmap_bgra, _ = build_heatmap_rgba_and_overlay(
+        original_bgr=original_bgr,
+        upsampled_roi_map=upsampled_roi_map,
+        roi_coords=roi_coords,
+        ood_threshold=ood_threshold,
+        overlay_alpha=0.0,
+        glare_mask=glare_mask,
+    )
     return _encode_png_data_uri(processed_bgr), _encode_png_data_uri(heatmap_bgra)
 
 
@@ -319,6 +309,7 @@ def _inspect_sync(
     state: BackendRuntimeState,
     frame_arr: np.ndarray,
     requested_product: Optional[str],
+    image_ref: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run synchronous preprocessing, feature extraction, scoring, and SQLite logging."""
     with state.inference_lock:
@@ -341,26 +332,26 @@ def _inspect_sync(
         feat_res = state.extractor.extract_features(prep.tensor)
         t2 = time.perf_counter()
 
-        anomaly = postprocess_anomaly(
+        patch_map, image_score = compute_patch_anomaly_map(
             features=feat_res,
             memory_bank=state.memory_bank,
+            glare_mask=prep.glare.glare_mask,
+            scoring_cfg=state.cfg.scoring,
+        )
+        anomaly, upsampled_roi_map = postprocess_from_patch_map(
+            patch_map=patch_map,
+            image_score=image_score,
             thresholds=state.thresholds,
             roi_coords=prep.roi_coords,
             roi_shape=prep.roi_bgr.shape[:2],
             glare=prep.glare,
             scoring_cfg=state.cfg.scoring,
         )
-        patch_map, _ = compute_patch_anomaly_map(
-            features=feat_res,
-            memory_bank=state.memory_bank,
-            glare_mask=prep.glare.glare_mask,
-            scoring_cfg=state.cfg.scoring,
-        )
         processed_uri, heatmap_uri = _build_visual_overlays(
             original_bgr=prep.original_bgr,
             enhanced_rgb=prep.enhanced_rgb,
             roi_coords=prep.roi_coords,
-            patch_map=patch_map,
+            upsampled_roi_map=upsampled_roi_map,
             ood_threshold=state.thresholds.ood_threshold,
             glare_mask=prep.glare.glare_mask,
         )
@@ -392,20 +383,17 @@ def _inspect_sync(
             scoring_ms=scoring_ms,
             total_ms=total_ms,
             bounding_boxes=bbox_dicts,
+            image_ref=image_ref,
         )
 
         orig_h, orig_w = prep.original_bgr.shape[:2]
+        anomaly_payload = anomaly.to_dict()
         return {
             "id": row_id,
             "timestamp": timestamp,
             "product_name": active_product,
             "generation_id": generation_id,
-            "verdict": anomaly.verdict,
-            "anomaly_score": round(anomaly.anomaly_score, 6),
-            "severity": anomaly.severity,
-            "glare_percentage": round(anomaly.glare_percentage, 4),
-            "glare_warning": anomaly.glare_warning,
-            "excessive_glare": anomaly.excessive_glare,
+            **anomaly_payload,
             "latency_ms": {
                 "preprocess": round(preprocess_ms, 2),
                 "inference": round(inference_ms, 2),
@@ -415,11 +403,8 @@ def _inspect_sync(
             "image_width": orig_w,
             "image_height": orig_h,
             "roi_coords": list(prep.roi_coords),
-            "bounding_boxes": bbox_dicts,
-            "heatmap_grid": anomaly.heatmap_grid,
             "heatmap_image": heatmap_uri,
             "processed_image": processed_uri,
-            "thresholds": state.thresholds.to_dict(),
         }
 
 
@@ -533,7 +518,7 @@ def create_app(
         frame_arr = _decode_upload_bytes(raw, fname)
 
         try:
-            return await run_in_threadpool(_inspect_sync, runtime_state, frame_arr, product_name)
+            return await run_in_threadpool(_inspect_sync, runtime_state, frame_arr, product_name, fname)
         except HTTPException:
             raise
         except ImageValidationError as exc:
