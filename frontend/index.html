@@ -192,8 +192,13 @@
                 <button type="button" class="btn-link" data-jump="history">View all →</button>
               </div>
               <div id="ov-recent-container" class="table-wrap">
-                <div class="empty-state">
-                  No inspection records available yet. Connect the FastAPI backend and run an inspection.
+                <div class="empty-state-box">
+                  <strong>No inspection records yet</strong>
+                  <p>No sample rows are pre-loaded. Enroll normal frames in Calibration and inspect a part to populate live audit records.</p>
+                  <div class="empty-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" data-jump="calibrate">Go to Calibration →</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-jump="inspect">Open Live Inspection →</button>
+                  </div>
                 </div>
               </div>
             </article>
@@ -243,7 +248,7 @@
                   <div class="media-stage">
                     <video id="inspect-video" autoplay playsinline muted class="hidden"></video>
                     <canvas id="inspect-original-canvas" width="448" height="336" aria-label="Original input frame"></canvas>
-                    <div id="inspect-original-empty" class="stage-placeholder">No image or camera feed active</div>
+                    <div id="inspect-original-empty" class="stage-placeholder">Upload a product image or start your camera to load an inspection frame</div>
                   </div>
                 </article>
 
@@ -267,7 +272,7 @@
                   </div>
                   <div class="media-stage">
                     <canvas id="inspect-result-canvas" width="448" height="336" aria-label="Processed inspection output with anomaly heatmap and bounding boxes"></canvas>
-                    <div id="inspect-result-empty" class="stage-placeholder">Run inspection to view anomaly heatmap &amp; bounding boxes</div>
+                    <div id="inspect-result-empty" class="stage-placeholder">Processed ROI, anomaly heatmap, and bounding boxes appear here after running an inspection</div>
                   </div>
                 </article>
               </div>
@@ -420,7 +425,7 @@
               <div class="sample-preview-section">
                 <h3>Collected Normal Sample Queue</h3>
                 <div id="cal-sample-grid" class="sample-thumb-grid">
-                  <div class="empty-state">No normal samples queued yet.</div>
+                  <div class="empty-state">No normal samples queued yet. Upload 2+ defect-free images or start 15s camera capture.</div>
                 </div>
               </div>
             </article>
@@ -462,7 +467,12 @@
                 </thead>
                 <tbody id="history-tbody">
                   <tr>
-                    <td colspan="7" class="empty-cell">No inspection history loaded. Connect FastAPI backend to view audit logs.</td>
+                    <td colspan="7" class="empty-cell">
+                      <div class="empty-state-box compact">
+                        <strong>No inspection history in SQLite</strong>
+                        <p>No synthetic records are stored by default. Run Live Inspection after calibrating a SKU to log real verdicts here.</p>
+                      </div>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -472,6 +482,9 @@
 
         <!-- 5. ANALYTICS AND BENCHMARKS -->
         <section id="section-analytics" class="view-section" hidden>
+          <div id="an-empty-notice" class="inline-alert info">
+            Real hardware latency and score trends appear automatically once inspections are logged. Metrics remain "Not measured yet" when no measurements exist.
+          </div>
           <div class="kpi-grid five-col">
             <article class="card kpi-card">
               <div class="kpi-label">Avg Inference Latency</div>
@@ -584,7 +597,7 @@
 
           <div class="arch-modules-grid">
             <article class="card">
-              <h3>Implemented Core Modules</h3>
+              <h3>Implemented AI &amp; Core Modules</h3>
               <ul class="spec-list">
                 <li><code>config.py</code> — Centralized dataclasses for model, preprocessing, scoring, and runtime paths.</li>
                 <li><code>preprocess.py</code> — Image validation, center ROI slicing, LAB glare masking, CLAHE enhancement, 336×336 tensor normalization.</li>
@@ -593,12 +606,12 @@
               </ul>
             </article>
             <article class="card">
-              <h3>Pending Backend &amp; Scoring Modules</h3>
+              <h3>Implemented Backend, Audit &amp; Utilities</h3>
               <ul class="spec-list">
-                <li><code>postprocess.py</code> — Heatmap smoothing, contour bounding boxes, severity grading, and verdict thresholds.</li>
-                <li><code>audit_db.py</code> — SQLite audit history persistence and CSV export backend support.</li>
-                <li><code>benchmark.py</code> — Real hardware latency, memory, and throughput profiling.</li>
-                <li><code>main.py</code> — FastAPI REST endpoints and static frontend serving.</li>
+                <li><code>postprocess.py</code> — Heatmap smoothing, contour bounding boxes, severity grading, glare separation, and PASS/REJECT/OOD verdicts.</li>
+                <li><code>audit_db.py</code> — SQLite SKU registry, calibration sessions, inspection history, stats, and CSV export.</li>
+                <li><code>main.py</code> — FastAPI REST endpoints, serialized inference, Swagger docs, and static frontend serving.</li>
+                <li><code>benchmark.py</code> — Standalone CLI profiling harness (stub; live averages served via <code>/api/benchmarks</code>).</li>
               </ul>
             </article>
           </div>
@@ -660,7 +673,7 @@
               <h3>Current Limitations (Honest Scope)</h3>
               <ul class="spec-list">
                 <li><strong>CPU-only latency:</strong> Without an NVIDIA CUDA GPU, DINOv2-S runs on CPU with higher per-frame inference latency.</li>
-                <li><strong>Backend integration pending:</strong> Scoring (<code>postprocess.py</code>), FastAPI endpoints (<code>main.py</code>), SQLite (<code>audit_db.py</code>), and rotation enrollment are awaiting the next implementation stages.</li>
+                <li><strong>Pretrained weights &amp; rotation enrollment:</strong> First live run requires downloading <code>vit_small_patch14_dinov2.lvd142m</code> weights if not cached; 8-orientation rotation expansion during <code>/api/calibrate</code> and standalone <code>benchmark.py</code> CLI remain future enhancements.</li>
                 <li><strong>Camera &amp; framing sensitivity:</strong> Severe scale changes, heavy motion blur, or uncalibrated lighting shifts beyond CLAHE normalization may raise OOD scores.</li>
               </ul>
             </article>

@@ -61,7 +61,8 @@ body {
   color: var(--text-secondary);
 }
 
-.hidden {
+.hidden,
+[hidden] {
   display: none !important;
 }
 
@@ -312,9 +313,13 @@ code {
 }
 
 .view-section {
-  display: flex;
+  display: none;
   flex-direction: column;
   gap: 18px;
+}
+
+.view-section.active {
+  display: flex;
 }
 
 /* Cards & Grids */
@@ -896,6 +901,10 @@ input[type="search"]:focus {
   overflow-y: auto;
 }
 
+.sample-thumb-grid .empty-state {
+  grid-column: 1 / -1;
+}
+
 .sample-thumb {
   position: relative;
   border: 1px solid var(--border-subtle);
@@ -999,6 +1008,43 @@ input[type="search"]:focus {
   color: var(--text-muted);
   padding: 24px 12px;
   font-size: 13px;
+}
+
+.empty-state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 22px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.empty-state-box.compact {
+  padding: 16px;
+}
+
+.empty-state-box strong {
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+
+.empty-state-box p {
+  margin: 0;
+  max-width: 520px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
 /* Charts */

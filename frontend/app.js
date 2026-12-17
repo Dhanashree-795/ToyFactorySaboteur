@@ -458,11 +458,21 @@
     const container = $("ov-recent-container");
     const list = Array.isArray(items) ? items.slice(0, 6) : [];
     if (list.length === 0) {
-      container.innerHTML = `<div class="empty-state">${
-        state.backendOnline
-          ? "No inspections recorded yet."
-          : "No inspection records available. Connect FastAPI backend to load live activity."
-      }</div>`;
+      const title = state.backendOnline
+        ? "No inspection records yet"
+        : "Backend API not connected";
+      const desc = state.backendOnline
+        ? "No sample rows are pre-loaded in SQLite. Enroll normal frames in Calibration and inspect a frame to log real verdicts here."
+        : "Start the FastAPI backend to load calibration state and real SQLite inspection activity.";
+      container.innerHTML = `
+        <div class="empty-state-box">
+          <strong>${escapeHtml(title)}</strong>
+          <p>${escapeHtml(desc)}</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-jump="calibrate">Go to Calibration →</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-jump="inspect">Open Live Inspection →</button>
+          </div>
+        </div>`;
       return;
     }
 
@@ -1072,7 +1082,8 @@
 
     const grid = $("cal-sample-grid");
     if (count === 0) {
-      grid.innerHTML = '<div class="empty-state">No normal samples queued yet.</div>';
+      grid.innerHTML =
+        '<div class="empty-state">No normal samples queued yet. Upload 2+ defect-free images or start 15s camera capture.</div>';
       return;
     }
 
@@ -1361,13 +1372,24 @@
     }
 
     if (filtered.length === 0) {
-      const msg =
+      const title =
         state.historyItems.length === 0
           ? state.backendOnline
-            ? "No inspection records stored yet."
-            : "Backend unavailable — connect FastAPI to load inspection history."
-          : "No records match the current search or verdict filter.";
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${escapeHtml(msg)}</td></tr>`;
+            ? "No inspection records in SQLite"
+            : "Backend unavailable"
+          : "No matching records";
+      const desc =
+        state.historyItems.length === 0
+          ? state.backendOnline
+            ? "The audit database is empty (no synthetic rows are pre-populated). Calibrate a SKU and inspect a frame to record PASS, REJECT, or OOD results."
+            : "Start the FastAPI server to inspect and query persisted SQLite records."
+          : "Adjust your search query or verdict filter above.";
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">
+        <div class="empty-state-box compact">
+          <strong>${escapeHtml(title)}</strong>
+          <p>${escapeHtml(desc)}</p>
+        </div>
+      </td></tr>`;
       return;
     }
 
@@ -1508,6 +1530,8 @@
     $("an-bank-vectors").textContent =
       vecs !== null ? `${vecs.toLocaleString()} stored vectors` : "Blocks 8 & 11 L2-normalized";
     $("an-device").textContent = device || "Not measured yet";
+    const sampleCount = data && typeof data.sample_count === "number" ? data.sample_count : 0;
+    setHidden($("an-empty-notice"), sampleCount > 0);
 
     drawLatencyBreakdownChart(data);
     const trendSeries = data && Array.isArray(data.score_trend) ? data.score_trend : [];
@@ -1527,8 +1551,9 @@
       btn.addEventListener("click", () => switchSection(btn.dataset.section));
     });
 
-    document.querySelectorAll("[data-jump]").forEach((btn) => {
-      btn.addEventListener("click", () => switchSection(btn.dataset.jump));
+    document.addEventListener("click", (e) => {
+      const jumpBtn = e.target.closest("[data-jump]");
+      if (jumpBtn) switchSection(jumpBtn.dataset.jump);
     });
 
     $("mobile-menu-btn").addEventListener("click", () => {

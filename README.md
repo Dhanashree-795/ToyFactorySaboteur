@@ -1,166 +1,253 @@
 # The Toy Factory Saboteur
 
-Real-time, defect-label-free industrial visual inspection system built for **HackNorth** using a frozen DINOv2-S feature extractor, OpenCV, FastAPI, SQLite, and a decoupled vanilla HTML/CSS/JavaScript dashboard.
+**Zero-defect-label industrial visual inspection powered by frozen DINOv2-S, OpenCV, FastAPI, and SQLite — built for HackNorth.**
+
+The Toy Factory Saboteur learns what a normal, defect-free product looks like from ~15 seconds of normal frames (or uploaded reference images), builds a bounded patch-level memory bank, and inspects incoming products for previously unseen defects—producing anomaly heatmaps, bounding boxes, severity grades, glare warnings, and `PASS` / `REJECT` / `OOD` verdicts without requiring labeled defect training data.
 
 ---
 
-## Project Overview
+## Table of Contents
 
-Traditional visual inspection classifiers require large labeled datasets of every defect type before deployment. **The Toy Factory Saboteur** learns what a defect-free product looks like from ~15 seconds of normal frames (or uploaded normal images), builds a bounded patch-level memory bank, calibrates decision thresholds on held-out normal frames, and inspects incoming products for previously unseen anomalies—producing localized heatmaps, bounding boxes, severity grades, glare warnings, and `PASS` / `REJECT` / `OOD` verdicts.
+1. [Problem Statement](#problem-statement)
+2. [Proposed Solution](#proposed-solution)
+3. [System Architecture](#system-architecture)
+4. [Technology Stack](#technology-stack)
+5. [Detailed Feature List](#detailed-feature-list)
+6. [Installation and Execution Steps](#installation-and-execution-steps)
+7. [API Documentation](#api-documentation)
+8. [Screenshots of the Working Dashboard](#screenshots-of-the-working-dashboard)
+9. [Testing Instructions](#testing-instructions)
+10. [Limitations and Future Scope](#limitations-and-future-scope)
+11. [Team Members and Contributions](#team-members-and-contributions)
+12. [Dataset and Model Acknowledgements](#dataset-and-model-acknowledgements)
 
 ---
 
-## Architecture
+## Problem Statement
 
-### Inspection Pipeline
+Conventional supervised defect classifiers struggle on real manufacturing and toy assembly lines for three reasons:
+1. **Unseen defect scarcity:** Factories rarely have large, labeled datasets of every scratch, missing part, discoloration, or assembly flaw before production begins.
+2. **SKU turnover:** Introducing a new toy or product revision forces costly data collection and model retraining.
+3. **Environmental sensitivity:** Specular glare on glossy plastics/metals and ambient lighting shifts often trigger false rejects in naive pixel or edge-based heuristics.
 
-```text
-Image Input (Upload / Camera)
-  └─► ROI Extraction (preprocess.py: centered crop roi_center_scale=0.90 or explicit roi_box)
-        └─► LAB + CLAHE & Glare Detection (preprocess.py: L>=245 glare mask, CLAHE clip=2.0, 336x336 RGB)
-              └─► DINOv2-S Feature Extraction (engine_dinov2.py: frozen vit_small_patch14_dinov2, blocks 8 & 11 -> 24x24x384)
-                    └─► Normal Memory Bank (memory_bank.py: L2-normalized, 256/frame & 20,000/layer caps, 20% holdout)
-                          └─► Anomaly Scoring & Post-Processing (postprocess.py: top-k cosine distance, blur, min_defect_area_px=150)
-                                └─► Heatmap Overlay, Bounding Boxes, Severity & PASS / REJECT / OOD Verdict
-                                      └─► FastAPI + SQLite Audit Log (main.py + audit_db.py) ──► Operator Dashboard (frontend/)
+---
+
+## Proposed Solution
+
+Instead of training a defect classifier, **The Toy Factory Saboteur** models *normality* using self-supervised Vision Transformer representations:
+1. **~15-Second Normal Enrollment:** Collect defect-free reference frames via live camera capture or file upload.
+2. **Illumination & Glare Separation:** Crop the configurable center ROI, flag specular highlights in LAB color space (`L >= 245`), and normalize luminance using CLAHE (`clipLimit=2.0`) before resizing to `336×336` RGB.
+3. **Frozen Multi-Layer DINOv2-S Embeddings:** Extract CLS-stripped spatial patch tokens (`24×24 = 576` patches × `384` dims) from transformer blocks `8` and `11` of `vit_small_patch14_dinov2`.
+4. **Bounded Memory Bank + Holdout Calibration:** L2-normalize patch vectors separately per layer (`256` vectors/frame max, `20,000` vectors/layer max), split `20%` of whole frames as a calibration holdout, and persist generations atomically with SHA-256 checksums.
+5. **Glare-Aware Localization & Verdicts:** Score incoming frames via nearest-neighbor cosine distance, distinguish localized `REJECT` anomalies from global `OOD` shifts, suppress glare-dominated patches from false defect alerts, upsample/smooth heatmaps, and extract connected-component bounding boxes.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    A["Camera / Image Upload"] --> B["preprocess.py\nROI Crop + LAB Glare Mask\n+ CLAHE + 336x336 RGB"]
+    B --> C["engine_dinov2.py\nFrozen DINOv2-S (vit_small_patch14_dinov2)\nBlocks 8 & 11 -> (B, 576, 384)"]
+    C -->|Enrollment Mode| D["memory_bank.py\nL2 Normalize + Balanced Sampling\n80% Train Bank / 20% Holdout"]
+    D --> E["postprocess.py\nHoldout Threshold Calibration\n(Normal Ref, Reject, OOD)"]
+    C -->|Inspection Mode| F["postprocess.py\nCosine Similarity vs. Memory Bank\n+ Glare Suppression"]
+    E --> F
+    F --> G["Heatmap Upsampling + Smoothing\nConnected Components + Severity"]
+    G --> H["Verdict: PASS | REJECT | OOD"]
+    H --> I["audit_db.py\nSQLite Audit Trail + CSV Export"]
+    H --> J["main.py (FastAPI)\nREST API + Static UI"]
+    J --> K["frontend/\nVanilla HTML / CSS / JS Dashboard"]
 ```
 
-### Module Structure
+### Repository Layout
 
 ```text
 ToyFactorySaboteur/
-├── frontend/
-│   ├── index.html          # 7-section industrial SaaS dashboard shell
-│   ├── style.css           # Dark charcoal/navy theme & responsive layout
-│   └── app.js              # Vanilla JS controller, camera/15s capture, canvas overlays, API client
-├── tests/
-│   ├── test_audit_db.py    # SQLite schema, migration, filtering, stats, CSV tests
-│   ├── test_backend_api.py # FastAPI TestClient integration tests (offline dummy ViT)
+├── docs/screenshots/       # Real captures from the live FastAPI + Chrome dashboard
+├── frontend/               # Decoupled vanilla HTML/CSS/JS operator dashboard
+│   ├── index.html
+│   ├── style.css
+│   └── app.js
+├── tests/                  # Automated pytest unit & API integration suite (84 tests)
+│   ├── test_audit_db.py
+│   ├── test_backend_api.py
 │   ├── test_engine_dinov2.py
 │   ├── test_memory_bank.py
 │   ├── test_postprocess.py
 │   └── test_preprocess.py
 ├── audit_db.py             # SQLite products, calibrations, inspections, stats & CSV export
-├── benchmark.py            # Standalone benchmark CLI placeholder (live averages served via /api/benchmarks)
-├── check_environment.py    # Python, PyTorch, OpenCV, CUDA, and dependency verification script
-├── config.py               # Centralized dataclasses (ModelConfig, PreprocessConfig, ScoringConfig, AppConfig)
-├── engine_dinov2.py        # Lazy-loaded frozen DINOv2-S intermediate feature extractor (CPU/CUDA auto-fallback)
-├── main.py                 # FastAPI backend server, serialized inference, Swagger docs & static serving
-├── memory_bank.py          # Balanced bounded memory bank + SHA-256 generation-based atomic persistence
-├── postprocess.py          # Spatial anomaly maps, holdout calibration, heatmaps, boxes, severity & verdicts
-├── preprocess.py           # Image validation, ROI crop, LAB glare detection, CLAHE & 336x336 tensor prep
-├── requirements.txt        # Pinned dependency ranges
-└── README.md
+├── benchmark.py            # Standalone CLI profiling stub (live stats via /api/benchmarks)
+├── check_environment.py    # Python, PyTorch, OpenCV, CUDA, and dependency check script
+├── config.py               # Centralized ModelConfig, PreprocessConfig, ScoringConfig, AppConfig
+├── engine_dinov2.py        # Lazy-loaded frozen DINOv2-S intermediate feature extractor
+├── main.py                 # FastAPI server, serialized inference, Swagger & static serving
+├── memory_bank.py          # Bounded memory bank + SHA-256 generation-based atomic persistence
+├── postprocess.py          # Spatial anomaly maps, calibration, heatmaps, boxes, severity & verdicts
+├── preprocess.py           # Image validation, ROI crop, LAB glare detection, CLAHE & tensor prep
+└── requirements.txt
 ```
 
 ---
 
-## Features
+## Technology Stack
 
-- **Zero-defect-label calibration:** Enroll normal frames via file upload or a timed 15-second camera capture workflow; reserves 20% of whole frames for threshold calibration (`MemoryBankBuilder` + `calibrate_thresholds`).
-- **Multi-layer DINOv2-S representations:** Extracts CLS-stripped patch tokens (`576 × 384`) from transformer blocks 8 and 11 at `336×336` resolution.
-- **Glare-aware inspection:** Detects specular highlights in LAB space (`L >= 245`) and reports `glare_percentage` and `glare_warning` separately without automatically classifying glare as a defect.
-- **Localized REJECT vs. OOD separation:** Distinguishes localized anomalies (`REJECT`, even with high localized peak scores) from global distribution shifts (`OOD` when both top-$k$ and median patch scores exceed calibrated thresholds).
-- **Anomaly heatmaps & bounding boxes:** Bilinear upsampling + Gaussian smoothing (`sigma=4.0`), connected-component filtering (`min_defect_area_px=150`), and severity grading (`NONE`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
-- **Generation-based atomic bank persistence:** Writes `vectors.npz` and `metadata.json` with SHA-256 verification per generation before atomically swapping `CURRENT`.
-- **SQLite audit log & CSV export:** Tracks products/SKUs, calibration sessions, and inspection metadata (without storing raw uploaded image binaries).
-- **7-section industrial UI:** Overview Dashboard, Live Inspection, Calibration, Inspection History, Analytics & Benchmarks, System Architecture, and About.
+| Layer | Technologies |
+| :--- | :--- |
+| **Deep Learning & Vision** | Python 3.12, PyTorch, torchvision, `timm` (`vit_small_patch14_dinov2` / `lvd142m`), OpenCV, NumPy, Pillow |
+| **Backend & Persistence** | FastAPI, Uvicorn, Pydantic, SQLite (WAL mode, parameterized SQL) |
+| **Frontend** | Vanilla HTML5, CSS3, JavaScript (Canvas 2D overlay rendering, `getUserMedia` camera API) |
+| **Testing & Tooling** | pytest, FastAPI `TestClient`, `check_environment.py` |
 
 ---
 
-## Technologies
+## Detailed Feature List
 
-- **AI & Computer Vision:** Python 3.12, PyTorch, torchvision, `timm` (`vit_small_patch14_dinov2` / `lvd142m`), OpenCV, NumPy, Pillow
-- **Backend & Storage:** FastAPI, Uvicorn, Pydantic, SQLite (WAL mode)
-- **Frontend:** Vanilla HTML5, CSS3, JavaScript (Canvas 2D + `getUserMedia`)
-- **Testing:** pytest, FastAPI `TestClient`
+- **Label-Free Normal Calibration:** Supports multi-file upload, single-frame camera capture, and a timed 15-second camera capture loop with live progress feedback; marks calibration confirmed only after backend completion.
+- **Frozen Multi-Layer DINOv2-S Engine:** Lazy-initialized `vit_small_patch14_dinov2` (`336×336`, patch size `14`, `576` spatial tokens, `384`-d embeddings) extracting normalized block `8` and `11` patch features without CLS tokens, with automatic CUDA → CPU fallback.
+- **Bounded Generation-Based Memory Bank:** Enforces `max_vectors_per_frame = 256` and `max_memory_bank_vectors_per_layer = 20000` with deterministic frame-level `20%` calibration holdout and atomic `<root>/generations/<id>/` + `CURRENT` manifest persistence verified by SHA-256 checksums.
+- **Glare vs. Defect Separation:** Computes LAB `L >= 245` glare percentage and warning flags (`>= 5%` warn, `>= 15%` excessive) independently so specular reflections are not misclassified as defects.
+- **Localized `REJECT` vs. Global `OOD` Logic:** Localized anomalies with high peak scores (`> ood_threshold`) remain `REJECT` when the majority of non-glare patches match normality (`median <= reject_threshold`); global distribution shifts trigger `OOD` (`CRITICAL`).
+- **Visual Localization & Severity Grading:** Bilinear upsampling + Gaussian smoothing (`sigma = 4.0`), connected-component bounding boxes filtered by `min_defect_area_px = 150`, interactive heatmap opacity/box toggles, and severity grades (`NONE`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
+- **Audit Logging & Sample-Free UI States:** Logs products/SKUs, calibration sessions, and inspections (no raw image binaries) in SQLite with verdict filters, search, CSV export, and honest `"Not measured yet"` / empty states when no records exist.
 
 ---
 
-## Installation Instructions (Windows)
+## Installation and Execution Steps
 
-Run in PowerShell from the repository root:
+### Prerequisites
+- Windows 10/11 (PowerShell), Python 3.10–3.12 (verified on Python `3.12.10`), and ~16 GB RAM recommended.
+- NVIDIA GPU optional (automatic CPU fallback is supported).
+
+### Setup (Windows PowerShell)
 
 ```powershell
-# 1. Create virtual environment (if not already present)
-python -m venv .venv
+# 1. Clone the repository
+git clone https://github.com/Dhanashree-795/ToyFactorySaboteur.git
+cd ToyFactorySaboteur
 
-# 2. Activate virtual environment
+# 2. Create and activate a virtual environment
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 3. Install PyTorch (CPU-only build; use cu121 index URL instead if CUDA GPU is present)
+# 3. Install PyTorch (CPU-only build shown; use cu121 index URL if CUDA GPU is available)
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
 # 4. Install remaining dependencies
 pip install -r requirements.txt
 
-# 5. Verify environment & installed versions
+# 5. Verify installed environment and dependencies
 python check_environment.py
 ```
 
-> **Note:** If PowerShell blocks script activation, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
-
----
-
-## Starting the Application & Running Tests
-
-Start the FastAPI server (serves both `/api/*` and the frontend at `/`):
+### Run the Application
 
 ```powershell
 .\.venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000
 ```
 
-Then open:
-- **Dashboard:** http://127.0.0.1:8000
-- **Interactive API Docs (Swagger):** http://127.0.0.1:8000/docs
+- **Operator Dashboard:** http://127.0.0.1:8000
+- **Swagger / OpenAPI Docs:** http://127.0.0.1:8000/docs
 
-Run the full automated test suite (runs completely offline using synthetic data and lightweight dummy models):
+> **First-Run Weight Note:** Pretrained `vit_small_patch14_dinov2.lvd142m` weights are not bundled in Git. The first live calibration/inspection requires network access (or a pre-populated HuggingFace/torch cache) to download weights; if unavailable, the API returns HTTP `503 Service Unavailable`.
+
+---
+
+## API Documentation
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Backend health, DINOv2-S lazy-load status, active device (`cpu`/`cuda`), and calibration status |
+| `GET` | `/api/stats` | Actual SQLite counts (`total`, `pass`, `reject`, `ood`) and active calibration metadata |
+| `POST` | `/api/calibrate` | Multipart form (`product_name`, `files` ≥ 2) — preprocesses normal frames, builds memory bank, calibrates holdout thresholds, saves generation & SQLite record |
+| `POST` | `/api/inspect` | Multipart form (`file`, optional `product_name`) — runs preprocessing, DINOv2-S, anomaly scoring, heatmap/box localization, and logs to SQLite (`409` if uncalibrated, `503` if weights unavailable) |
+| `GET` | `/api/history` | Paginated SQLite audit records with `verdict`, `search`, `limit`, and `offset` query params |
+| `GET` | `/api/history/export` | Downloads filtered inspection records as CSV (`toy_factory_saboteur_audit.csv`) |
+| `GET` | `/api/benchmarks` | Observed average per-stage latencies, FPS throughput, memory-bank size, device, and score trend (`null` until inspections are recorded) |
+| `GET` | `/api/architecture` | Returns the 8-stage pipeline definition and active `config.py` settings |
+| `GET` | `/` | Serves the static vanilla HTML/CSS/JS frontend |
+
+---
+
+## Screenshots of the Working Dashboard
+
+*(Captured directly from the live `uvicorn` FastAPI server + headless Chrome with an empty SQLite database—no fabricated metrics or synthetic history rows.)*
+
+### Overview Dashboard
+![Overview Dashboard](docs/screenshots/overview.png)
+
+### Live Inspection
+![Live Inspection](docs/screenshots/live-inspection.png)
+
+### 15-Second Normal Calibration
+![Calibration](docs/screenshots/calibration.png)
+
+### Inspection History (Sample-Free Empty State)
+![Inspection History](docs/screenshots/history.png)
+
+### Analytics & Benchmarks (`Not measured yet` Empty State)
+![Analytics and Benchmarks](docs/screenshots/analytics.png)
+
+### System Architecture
+![System Architecture](docs/screenshots/architecture.png)
+
+---
+
+## Testing Instructions
+
+All automated tests run completely offline using synthetic images/tensors and lightweight dummy/offline ViT models (no weights are downloaded during `pytest`):
 
 ```powershell
+# Run the full test suite
 .\.venv\Scripts\python.exe -m pytest -v
+
+# Run module-specific suites
+.\.venv\Scripts\python.exe -m pytest -v tests/test_preprocess.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_engine_dinov2.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_memory_bank.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_postprocess.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_audit_db.py
+.\.venv\Scripts\python.exe -m pytest -v tests/test_backend_api.py
+```
+
+Verify Python bytecode compilation and frontend JavaScript syntax:
+
+```powershell
+.\.venv\Scripts\python.exe -m py_compile config.py preprocess.py engine_dinov2.py memory_bank.py postprocess.py audit_db.py main.py benchmark.py check_environment.py
+node --check frontend/app.js
 ```
 
 ---
 
-## API Endpoints
+## Limitations and Future Scope
 
-| Method | Path | Description |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | Backend status, DINOv2-S initialization status, compute device, and active calibration summary |
-| `GET` | `/api/stats` | SQLite inspection counts (`total`, `pass`, `reject`, `ood`) and active calibration metadata |
-| `POST` | `/api/calibrate` | Multipart upload (`product_name`, `files`) — preprocesses frames, extracts DINOv2-S features, builds memory bank, calibrates holdout thresholds, and persists bank + SQLite record |
-| `POST` | `/api/inspect` | Multipart upload (`file`, optional `product_name`) — runs preprocessing, DINOv2-S extraction, scoring, heatmap/box localization, and logs to SQLite (`409` if uncalibrated, `503` if model weights unavailable) |
-| `GET` | `/api/history` | Paginated SQLite inspection records with optional `verdict` (`PASS`/`REJECT`/`OOD`), `search`, `limit`, and `offset` |
-| `GET` | `/api/history/export` | Downloads filtered SQLite inspection audit logs as CSV |
-| `GET` | `/api/benchmarks` | Observed average stage latencies (`preprocess`, `inference`, `scoring`, `total`), throughput (FPS), memory-bank size, device, and recent score trend (`null` / `"Not measured yet"` until inspections run) |
-| `GET` | `/api/architecture` | Active 8-stage pipeline definition and `config.py` parameters |
-| `GET` | `/` | Serves the vanilla HTML/CSS/JS frontend from `frontend/` |
+### Current Limitations
+1. **CPU-only inference latency:** On machines without an NVIDIA CUDA GPU, DINOv2-S executes on CPU (`device="cpu"`), yielding higher per-frame inference latency than GPU execution.
+2. **Pretrained weight availability:** `vit_small_patch14_dinov2.lvd142m` weights are fetched via `timm` on first live run; fully air-gapped environments require pre-caching weights first.
+3. **Rotation augmentation not yet expanded in `/api/calibrate`:** `ModelConfig.num_rotations = 8` is defined in `config.py`, while `/api/calibrate` currently enrolls uploaded/captured frames directly to keep CPU enrollment fast.
+4. **Standalone `benchmark.py` CLI:** `benchmark.py` remains a stub; live observed timings are tracked via SQLite and `GET /api/benchmarks`.
+5. **Glare occlusion trade-off:** Specular-dominated patches (`L >= 245` over `>= 50%` patch area) are suppressed from defect scoring so glare does not trigger false rejects, meaning defects completely obscured by intense glare may be masked.
 
----
-
-## Screenshots
-
-*(Add captures from your live HackNorth demo session below once recorded.)*
-
-- Overview Dashboard — `docs/screenshots/overview.png` *(pending)*
-- Live Inspection with Heatmap & Bounding Boxes — `docs/screenshots/live-inspection.png` *(pending)*
-- 15-Second Normal Calibration Workflow — `docs/screenshots/calibration.png` *(pending)*
+### Future Scope
+- Enable configurable 8-orientation rotation augmentation during enrollment for rotation-invariant normal banks.
+- Implement the standalone `benchmark.py` CLI stress-test harness for repeatable hardware profiling.
+- Support multi-SKU bank switching directly from the UI and optional INT8/ONNX CPU acceleration.
 
 ---
 
-## Known Limitations
+## Team Members and Contributions
 
-1. **Pretrained DINOv2-S weights are not pre-bundled:** On the first live `POST /api/calibrate` or `POST /api/inspect` call with `ModelConfig.pretrained=True`, `timm` requires internet access (or a pre-populated HuggingFace/torch hub cache) to download `vit_small_patch14_dinov2.lvd142m` weights. When offline without cached weights, the API returns HTTP `503 Service Unavailable` instead of fabricating predictions.
-2. **CPU-only inference latency:** On systems without an NVIDIA CUDA GPU, DINOv2-S inference runs on CPU (`device="cpu"`), resulting in higher per-frame latency than GPU execution.
-3. **8-orientation rotation augmentation:** `ModelConfig.num_rotations = 8` is defined in `config.py`, but `/api/calibrate` currently enrolls the provided/captured normal frames directly without multiplying each frame by 8 rotations during upload to keep CPU calibration responsive.
-4. **Standalone `benchmark.py` CLI:** `benchmark.py` remains a stub; real observed latency metrics are collected per inspection in SQLite and served via `GET /api/benchmarks`.
-5. **Dense glare trade-off:** Patches dominated by specular reflections (`L >= 245` over ≥50% of patch area) are excluded from anomaly scoring to prevent false glare rejects, meaning a physical defect completely covered by intense glare may be masked.
+| Member | Role & Contributions |
+| :--- | :--- |
+| **Dhanashree** (`Dhanashree-795`) | Project owner and primary developer — architecture design, preprocessing (`preprocess.py`), DINOv2-S extractor (`engine_dinov2.py`), generation-based memory bank (`memory_bank.py`), anomaly postprocessing (`postprocess.py`), SQLite audit DB (`audit_db.py`), FastAPI backend (`main.py`), frontend dashboard (`frontend/`), and test suite (`tests/`). |
+
+*(Additional HackNorth collaborators can be added here as the team expands.)*
 
 ---
 
-## Attribution & Acknowledgements
+## Dataset and Model Acknowledgements
 
-- **DINOv2:** Self-supervised Vision Transformer backbone (`vit_small_patch14_dinov2`, `lvd142m`) by Meta AI Research.
-- **timm:** PyTorch Image Models library by Ross Wightman / Hugging Face for model loading and `forward_intermediates` extraction.
-- **Core Stack:** PyTorch, OpenCV, FastAPI, Uvicorn, SQLite, and pytest.
-- **Dataset Acknowledgement:** Designed for label-free normal-only enrollment; no external labeled defect dataset is bundled or required—unit and integration tests use synthetically generated images and tensors. Built for **HackNorth**.
+- **DINOv2 (`vit_small_patch14_dinov2`, `lvd142m`):** Self-supervised Vision Transformer pretrained weights and architecture by **Meta AI Research**.
+- **timm (PyTorch Image Models):** Model loading and intermediate-layer extraction (`forward_intermediates`) by **Ross Wightman / Hugging Face**.
+- **Open-Source Frameworks:** PyTorch, torchvision, OpenCV, NumPy, Pillow, FastAPI, Uvicorn, SQLite, and pytest.
+- **Dataset Note:** No external labeled defect dataset is bundled or claimed. The system is designed for label-free normal-only enrollment on live or user-provided product images, and all automated tests use synthetically generated images and tensors. Built for **HackNorth**.
